@@ -1,0 +1,426 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Lisa AI Assistant Code</title>
+<style>
+body{font-family:Arial,sans-serif;background:#111;color:#fff;padding:20px}
+h1{color:#00e5ff}
+h2{color:#ffeb3b;margin-top:35px}
+pre{background:#222;padding:15px;overflow:auto;border-radius:10px;white-space:pre-wrap}
+</style>
+</head>
+<body>
+
+<h1>Lisa AI Assistant - Full Code</h1>
+
+<h2>1. build.gradle.kts</h2>
+<pre>
+plugins {
+    id("com.android.application")
+    id("org.jetbrains.kotlin.android")
+}
+
+android {
+    namespace = "com.example.hellodost"
+    compileSdk = 35
+
+    defaultConfig {
+        applicationId = "com.example.hellodost"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "1.0"
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.15.0")
+    implementation("ai.picovoice:porcupine-android:3.0.2")
+}
+</pre>
+
+<h2>2. AndroidManifest.xml</h2>
+<pre>
+&lt;manifest xmlns:android="http://schemas.android.com/apk/res/android"&gt;
+    &lt;uses-permission android:name="android.permission.RECORD_AUDIO" /&gt;
+    &lt;uses-permission android:name="android.permission.CAMERA" /&gt;
+    &lt;uses-permission android:name="android.permission.INTERNET" /&gt;
+    &lt;uses-permission android:name="android.permission.FOREGROUND_SERVICE" /&gt;
+    &lt;uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" /&gt;
+    &lt;uses-permission android:name="android.permission.POST_NOTIFICATIONS" /&gt;
+    &lt;queries&gt;
+        &lt;intent&gt;
+            &lt;action android:name="android.intent.action.MAIN" /&gt;
+            &lt;category android:name="android.intent.category.LAUNCHER" /&gt;
+        &lt;/intent&gt;
+        &lt;intent&gt;
+            &lt;action android:name="android.speech.RecognitionService" /&gt;
+        &lt;/intent&gt;
+    &lt;/queries&gt;
+    &lt;application
+        android:allowBackup="false"
+        android:label="Lisa AI Assistant"
+        android:theme="@android:style/Theme.Material.Light.NoActionBar"&gt;
+        &lt;activity android:name=".MainActivity" android:exported="true"&gt;
+            &lt;intent-filter&gt;
+                &lt;action android:name="android.intent.action.MAIN" /&gt;
+                &lt;category android:name="android.intent.category.LAUNCHER" /&gt;
+            &lt;/intent-filter&gt;
+        &lt;/activity&gt;
+        &lt;service android:name=".DostListeningService" android:exported="false"
+            android:foregroundServiceType="microphone" /&gt;
+        &lt;receiver android:name=".LockAdminReceiver"
+            android:label="Lisa AI Assistant screen lock"
+            android:permission="android.permission.BIND_DEVICE_ADMIN"
+            android:exported="true"&gt;
+            &lt;meta-data android:name="android.app.device_admin"
+                android:resource="@xml/device_admin" /&gt;
+            &lt;intent-filter&gt;
+                &lt;action android:name="android.app.action.DEVICE_ADMIN_ENABLED" /&gt;
+            &lt;/intent-filter&gt;
+        &lt;/receiver&gt;
+    &lt;/application&gt;
+&lt;/manifest&gt;
+</pre>
+
+<h2>3. device_admin.xml</h2>
+<pre>
+&lt;?xml version="1.0" encoding="utf-8"?&gt;
+&lt;device-admin xmlns:android="http://schemas.android.com/apk/res/android"&gt;
+    &lt;uses-policies&gt;&lt;force-lock /&gt;&lt;/uses-policies&gt;
+&lt;/device-admin&gt;
+</pre>
+
+<h2>4. LockAdminReceiver.kt</h2>
+<pre>
+package com.example.hellodost
+import android.app.admin.DeviceAdminReceiver
+class LockAdminReceiver : DeviceAdminReceiver()
+</pre>
+
+<h2>5. MainActivity.kt</h2>
+<pre>
+package com.example.hellodost
+
+import android.Manifest
+import android.app.Activity
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
+import android.os.Bundle
+import android.provider.Settings
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+
+class MainActivity : Activity() {
+    private lateinit var status: TextView
+    private val microphonePermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted -&gt;
+            if (granted) startAgent()
+            else status.text = "Microphone permission is required."
+        }
+    private val cameraPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted -&gt;
+            status.text = if (granted) "Torch permission granted."
+            else "Camera permission is required for torch control."
+        }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            setPadding(28, 28, 28, 28)
+        }
+        val title = TextView(this).apply {
+            text = "Lisa AI Assistant"
+            textSize = 30f
+            gravity = Gravity.CENTER
+        }
+        status = TextView(this).apply {
+            text = "Agent is OFF"
+            textSize = 16f
+            gravity = Gravity.CENTER
+            setPadding(0, 20, 0, 20)
+        }
+        root.addView(title)
+        root.addView(status)
+        root.addView(makeButton("Turn agent ON") {
+            if (hasPermission(Manifest.permission.RECORD_AUDIO)) startAgent()
+            else microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+        })
+        root.addView(makeButton("Turn agent OFF") {
+            startService(Intent(this, DostListeningService::class.java)
+                .setAction(DostListeningService.ACTION_STOP))
+            status.text = "Agent is OFF"
+        })
+        root.addView(makeButton("Enable screen locking") {
+            val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            val admin = ComponentName(this, LockAdminReceiver::class.java)
+            if (!dpm.isAdminActive(admin)) {
+                startActivity(Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+                    putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, admin)
+                    putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION,
+                        "Allows Lisa AI Assistant to lock this phone when you ask it to.")
+                })
+            } else status.text = "Screen-lock permission is already enabled."
+        })
+        root.addView(makeButton("Allow torch control") {
+            if (Build.VERSION.SDK_INT &gt;= 23 &amp;&amp; !hasPermission(Manifest.permission.CAMERA)) {
+                cameraPermission.launch(Manifest.permission.CAMERA)
+            } else status.text = "Torch permission is already granted."
+        })
+        root.addView(makeButton("Open app settings") {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+                data = android.net.Uri.parse("package:$packageName")
+            })
+        })
+        setContentView(root)
+    }
+    private fun makeButton(text: String, action: () -&gt; Unit): Button =
+        Button(this).apply { this.text = text; setOnClickListener { action() } }
+    private fun hasPermission(permission: String): Boolean =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
+    private fun startAgent() {
+        val intent = Intent(this, DostListeningService::class.java)
+            .setAction(DostListeningService.ACTION_START)
+        ContextCompat.startForegroundService(this, intent)
+        status.text = "Agent is ON. Say “Hello Dost”."
+    }
+}
+</pre>
+
+<h2>6. DostListeningService.kt</h2>
+<pre>
+package com.example.hellodost
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.app.admin.DevicePolicyManager
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.hardware.camera2.CameraManager
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import androidx.core.content.ContextCompat
+import ai.picovoice.porcupine.PorcupineManager
+import java.net.URLEncoder
+import java.util.Locale
+
+class DostListeningService : Service() {
+    companion object {
+        const val ACTION_START = "com.example.hellodost.START"
+        const val ACTION_STOP = "com.example.hellodost.STOP"
+        private const val CHANNEL_ID = "hello_dost_listening"
+        private const val NOTIFICATION_ID = 4101
+        private const val PICOVOICE_ACCESS_KEY = "REPLACE_WITH_YOUR_ACCESS_KEY"
+    }
+    private val handler = Handler(Looper.getMainLooper())
+    private var wakeManager: PorcupineManager? = null
+    private var recognizer: SpeechRecognizer? = null
+    private var torchOn = false
+    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) { stopSelf(); return START_NOT_STICKY }
+        createNotificationChannel()
+        startAsForeground()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED) { stopSelf(); return START_NOT_STICKY }
+        startWakeWord()
+        return START_NOT_STICKY
+    }
+    private fun startAsForeground() {
+        val openApp = PendingIntent.getActivity(this, 0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val notification = if (Build.VERSION.SDK_INT &gt;= 26) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION") Notification.Builder(this)
+        }.setContentTitle("Lisa AI Assistant is listening")
+            .setContentText("Say “Hello Dost” to give a command. Tap to open.")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentIntent(openApp).setOngoing(true).build()
+        if (Build.VERSION.SDK_INT &gt;= 29) {
+            startForeground(NOTIFICATION_ID, notification,
+                android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+        } else startForeground(NOTIFICATION_ID, notification)
+    }
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT &gt;= 26) {
+            val channel = NotificationChannel(CHANNEL_ID,
+                "Lisa AI Assistant listening", NotificationManager.IMPORTANCE_LOW)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+    }
+    private fun startWakeWord() {
+        if (wakeManager != null) return
+        try {
+            wakeManager = PorcupineManager.Builder()
+                .setAccessKey(PICOVOICE_ACCESS_KEY)
+                .setKeywordPaths(arrayOf("hellodost.ppn"))
+                .build(applicationContext) { onWakeWordDetected() }
+            wakeManager?.start()
+        } catch (e: Exception) { stopSelf() }
+    }
+    private fun onWakeWordDetected() {
+        try { wakeManager?.stop() } catch (_: Exception) {}
+        startCommandRecognition()
+    }
+    private fun startCommandRecognition() {
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) {
+            scheduleWakeWordRestart(); return
+        }
+        try {
+            recognizer?.destroy()
+            recognizer = SpeechRecognizer.createSpeechRecognizer(this)
+            recognizer?.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {}
+                override fun onBeginningOfSpeech() {}
+                override fun onRmsChanged(rmsdB: Float) {}
+                override fun onBufferReceived(buffer: ByteArray?) {}
+                override fun onEndOfSpeech() {}
+                override fun onEvent(eventType: Int, params: Bundle?) {}
+                override fun onError(error: Int) { restartAfterRecognition() }
+                override fun onResults(results: Bundle?) {
+                    val phrases = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                    handleCommand(phrases?.firstOrNull().orEmpty())
+                    restartAfterRecognition()
+                }
+                override fun onPartialResults(partialResults: Bundle?) {}
+            })
+            val request = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                    RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ur-PK")
+                putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            }
+            recognizer?.startListening(request)
+        } catch (_: Exception) { restartAfterRecognition() }
+    }
+    private fun restartAfterRecognition() {
+        try { recognizer?.cancel(); recognizer?.destroy() } catch (_: Exception) {}
+        recognizer = null
+        scheduleWakeWordRestart()
+    }
+    private fun scheduleWakeWordRestart() {
+        handler.postDelayed({
+            if (wakeManager == null) startWakeWord()
+            else try { wakeManager?.start() } catch (_: Exception) { stopSelf() }
+        }, 900)
+    }
+    private fun handleCommand(raw: String) {
+        val text = normalize(raw)
+        when {
+            hasAny(text, "phone lock", "lock phone", "lock screen",
+                "فون لاک", "فون بند", "موبائل لاک") -&gt; lockPhone()
+            hasAny(text, "torch on", "flashlight on", "torch kholo",
+                "torch chalao", "ٹارچ آن", "فلیش لائٹ آن") -&gt; setTorch(true)
+            hasAny(text, "torch off", "flashlight off", "ٹارچ بند",
+                "ٹارچ آف", "فلیش لائٹ بند") -&gt; setTorch(false)
+            hasAny(text, "youtube", "یوٹیوب") &amp;&amp; hasAny(text, "par", "پر", "on") -&gt; searchYouTube(text)
+            else -&gt; openSpokenApp(text)
+        }
+    }
+    private fun lockPhone() {
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+        val admin = ComponentName(this, LockAdminReceiver::class.java)
+        if (dpm.isAdminActive(admin)) {
+            try { dpm.lockNow() } catch (_: SecurityException) {}
+        }
+    }
+    private fun setTorch(enabled: Boolean) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+            != PackageManager.PERMISSION_GRANTED) return
+        try {
+            val cameraManager = getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            val cameraId = cameraManager.cameraIdList.firstOrNull { id -&gt;
+                cameraManager.getCameraCharacteristics(id)
+                    .get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return
+            cameraManager.setTorchMode(cameraId, enabled)
+            torchOn = enabled
+        } catch (_: Exception) {}
+    }
+    private fun searchYouTube(text: String) {
+        val query = text.replace("youtube", "").replace("یوٹیوب", "")
+            .replace("par", "").replace("پر", "").replace("on", "")
+            .replace("gaana chalao", "gaana").replace("song play", "")
+            .replace("play", "").replace("چلاؤ", "").replace("چلاو", "").trim()
+        val url = "https://www.youtube.com/results?search_query=" +
+            URLEncoder.encode(query.ifBlank { "music" }, "UTF-8")
+        try {
+            startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) {}
+    }
+    private fun openSpokenApp(command: String) {
+        var appName = command
+        val commandWords = listOf("please", "open", "launch", "khol do", "kholo", "khol",
+            " kholo", " کھولو", " کھولیں", " کھول دو", " کھول", " app", " application")
+        for (word in commandWords) appName = appName.replace(word, " ")
+        appName = appName.trim()
+        if (appName.isBlank()) return
+        val aliases = mapOf(
+            "فیس بک" to "facebook", "فیس بک لائٹ" to "facebook lite",
+            "واٹس ایپ" to "whatsapp", "واٹس ایپ بزنس" to "whatsapp business",
+            "ٹک ٹاک" to "tiktok", "یوٹیوب" to "youtube",
+            "کیمرہ" to "camera", "گیلری" to "gallery", "سیٹنگز" to "settings")
+        val desired = normalize(aliases[appName] ?: appName)
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        @Suppress("DEPRECATION")
+        val apps = packageManager.queryIntentActivities(launcherIntent, 0)
+        val match = apps.firstOrNull { info -&gt;
+            normalize(info.loadLabel(packageManager).toString()) == desired
+        } ?: apps.firstOrNull { info -&gt;
+            val label = normalize(info.loadLabel(packageManager).toString())
+            label.contains(desired) || desired.contains(label)
+        }
+        if (match != null) {
+            val launchIntent = packageManager.getLaunchIntentForPackage(match.activityInfo.packageName)
+            if (launchIntent != null) {
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                try { startActivity(launchIntent) } catch (_: Exception) {}
+            }
+        }
+    }
+    private fun hasAny(text: String, vararg phrases: String): Boolean =
+        phrases.any { text.contains(normalize(it)) }
+    private fun normalize(value: String): String =
+        value.lowercase(Locale.ROOT)
+            .replace(Regex("[^\\p{L}\\p{N} ]"), " ")
+            .replace(Regex("\\s+"), " ").trim()
+    override fun onDestroy() {
+        handler.removeCallbacksAndMessages(null)
+        try { recognizer?.destroy() } catch (_: Exception) {}
+        recognizer = null
+        try { wakeManager?.stop(); wakeManager?.delete() } catch (_: Exception) {}
+        wakeManager = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        super.onDestroy()
+    }
+}
+</pre>
+
+</body>
+</html>
